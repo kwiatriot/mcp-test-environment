@@ -1,0 +1,46 @@
+# Terraform
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl
+*/terraform.tfvars.json
+*/backend.tf
+*.auto.tfvars
+!*.tfvars.example
+
+# Sensitive files
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets.txt
+.env
+.env.local
+.env.*.local
+
+# AWS
+.aws/
+credentials
+config
+
+# Docker
+.dockerignore
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+*.zip
