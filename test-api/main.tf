@@ -1,6 +1,6 @@
 # ========================================
-# ENHANCED TEST ENVIRONMENT WITH COMPLETE VPC SETUP
-# File: terraform/main.tf
+# TEST API INFRASTRUCTURE
+# Consolidated Terraform configuration for Test API
 # ========================================
 
 terraform {
@@ -14,7 +14,6 @@ terraform {
   }
 }
 
-
 # ========================================
 # PROVIDER CONFIGURATION
 # ========================================
@@ -26,7 +25,8 @@ provider "aws" {
     tags = {
       Environment = var.environment
       ManagedBy   = "Terraform"
-      Project     = "MCP-Test-Environment"
+      Project     = "MCP-Test-API"
+      Component   = "TestAPI"
     }
   }
 }
@@ -53,30 +53,30 @@ resource "aws_vpc" "test_env" {
   enable_dns_support   = true
 
   tags = {
-    Name = "mcp-${var.environment}-api-vpc"
+    Name = "${var.environment}-test-api-vpc"
   }
 }
 
-# Internet Gateway for public subnet egress
+# Internet Gateway
 resource "aws_internet_gateway" "test_env" {
   vpc_id = aws_vpc.test_env.id
 
   tags = {
-    Name = "mcp-${var.environment}-api-igw"
+    Name = "${var.environment}-test-api-igw"
   }
 }
 
-# Public Subnets (2x /24 subnets in different AZs)
+# Public Subnets (Multi-AZ)
 resource "aws_subnet" "public" {
   count = length(var.public_subnet_cidrs)
 
   vpc_id                  = aws_vpc.test_env.id
   cidr_block              = var.public_subnet_cidrs[count.index]
   availability_zone       = data.aws_availability_zones.available.names[count.index]
-  map_public_ip_on_launch = false # Security best practice: explicit control
+  map_public_ip_on_launch = false # Security: explicit control
 
   tags = {
-    Name = "mcp-${var.environment}-api-public-subnet-${count.index + 1}"
+    Name = "${var.environment}-test-api-public-subnet-${count.index + 1}"
     Tier = "Public"
   }
 }
@@ -86,7 +86,7 @@ resource "aws_route_table" "public" {
   vpc_id = aws_vpc.test_env.id
 
   tags = {
-    Name = "mcp-${var.environment}-api-public-rt"
+    Name = "${var.environment}-test-api-public-rt"
   }
 }
 
@@ -97,7 +97,7 @@ resource "aws_route" "public_internet" {
   gateway_id             = aws_internet_gateway.test_env.id
 }
 
-# Associate public subnets with public route table
+# Associate public subnets with route table
 resource "aws_route_table_association" "public" {
   count = length(aws_subnet.public)
 
@@ -109,111 +109,178 @@ resource "aws_route_table_association" "public" {
 # SECURITY GROUPS
 # ========================================
 
-# Security Group for Application Load Balancer
+# ALB Security Group
 resource "aws_security_group" "alb" {
-  name_prefix = "mcp-${var.environment}-api-alb-"
-  description = "Security group for Application Load Balancer"
+  name_prefix = "${var.environment}-test-api-alb-"
+  description = "Security group for Test API Application Load Balancer"
   vpc_id      = aws_vpc.test_env.id
-
-  # HTTPS from anywhere (Cloudflare in production should use Cloudflare IP ranges)
-  ingress {
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "HTTPS inbound"
-  }
-
-  # HTTP redirect to HTTPS
-  ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "HTTP inbound (redirect to HTTPS)"
-  }
-
-  # Egress to ECS tasks
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = [var.vpc_cidr]
-    description = "Allow outbound to VPC"
-  }
-
-  tags = {
-    Name = "${var.environment}-alb-sg"
-  }
 
   lifecycle {
     create_before_destroy = true
   }
+
+  tags = {
+    Name = "${var.environment}-test-api-alb-sg"
+  }
 }
 
-# Security Group for ECS Tasks
+# ALB Ingress: HTTPS from anywhere (Cloudflare)
+resource "aws_security_group_rule" "alb_ingress_https" {
+  type              = "ingress"
+  from_port         = 443
+  to_port           = 443
+  protocol          = "tcp"
+  cidr_blocks       = ["0.0.0.0/0"]
+  description       = "HTTPS from Cloudflare"
+  security_group_id = aws_security_group.alb.id
+}
+
+# ALB Egress: to ECS tasks
+resource "aws_security_group_rule" "alb_egress_ecs" {
+  type                     = "egress"
+  from_port                = 8080
+  to_port                  = 8080
+  protocol                 = "tcp"
+  source_security_group_id = aws_security_group.ecs_tasks.id
+  description              = "HTTP to ECS tasks"
+  security_group_id        = aws_security_group.alb.id
+}
+
+# ECS Tasks Security Group
 resource "aws_security_group" "ecs_tasks" {
-  name_prefix = "mcp-${var.environment}-api-ecs-tasks-"
-  description = "Security group for ECS tasks running test API"
+  name_prefix = "${var.environment}-test-api-ecs-"
+  description = "Security group for Test API ECS tasks"
   vpc_id      = aws_vpc.test_env.id
-
-  # Allow traffic from ALB only
-  ingress {
-    from_port       = 8080
-    to_port         = 8080
-    protocol        = "tcp"
-    security_groups = [aws_security_group.alb.id]
-    description     = "Allow traffic from ALB"
-  }
-
-  # Egress for external API calls, package downloads, etc.
-  egress {
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "HTTPS outbound"
-  }
-
-  # DNS resolution
-  egress {
-    from_port   = 53
-    to_port     = 53
-    protocol    = "udp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "DNS outbound"
-  }
-
-  tags = {
-    Name = "mcp-${var.environment}-api-ecs-tasks-sg"
-  }
 
   lifecycle {
     create_before_destroy = true
   }
+
+  tags = {
+    Name = "${var.environment}-test-api-ecs-sg"
+  }
+}
+
+# ECS Ingress: from ALB
+resource "aws_security_group_rule" "ecs_ingress_alb" {
+  type                     = "ingress"
+  from_port                = 8080
+  to_port                  = 8080
+  protocol                 = "tcp"
+  source_security_group_id = aws_security_group.alb.id
+  description              = "HTTP from ALB"
+  security_group_id        = aws_security_group.ecs_tasks.id
+}
+
+# ECS Egress: HTTPS for pulling images and logs
+resource "aws_security_group_rule" "ecs_egress_https" {
+  type              = "egress"
+  from_port         = 443
+  to_port           = 443
+  protocol          = "tcp"
+  cidr_blocks       = ["0.0.0.0/0"]
+  description       = "HTTPS for ECR and CloudWatch"
+  security_group_id = aws_security_group.ecs_tasks.id
 }
 
 # ========================================
-# VPC FLOW LOGS
+# ACM CERTIFICATE
 # ========================================
 
-# Enable VPC Flow Logs
-resource "aws_flow_log" "vpc" {
-  count = var.enable_vpc_flow_logs ? 1 : 0
+resource "aws_acm_certificate" "test_api" {
+  domain_name       = var.api_domain
+  validation_method = "DNS"
 
-  log_destination      = var.org_flow_logs_bucket
-  log_destination_type = "s3"
-  traffic_type         = "ALL"
-  vpc_id               = aws_vpc.test_env.id
-
-  destination_options {
-    file_format                = "parquet"
-    per_hour_partition         = true
-    hive_compatible_partitions = true
+  lifecycle {
+    create_before_destroy = true
   }
 
   tags = {
-    Name = "mcp-${var.environment}-api-vpc-flow-logs"
+    Name = "${var.environment}-test-api-cert"
+  }
+}
+
+
+resource "aws_acm_certificate_validation" "test_api" {
+  certificate_arn = aws_acm_certificate.test_api.arn
+  timeouts {
+    create = "45m"
+  }
+}
+
+# ========================================
+# APPLICATION LOAD BALANCER
+# ========================================
+
+resource "aws_lb" "test_api" {
+  name               = "${var.environment}-test-api-alb"
+  internal           = false
+  load_balancer_type = "application"
+  security_groups    = [aws_security_group.alb.id]
+  subnets            = aws_subnet.public[*].id
+
+  enable_deletion_protection       = var.enable_deletion_protection
+  enable_http2                     = true
+  enable_cross_zone_load_balancing = true
+
+  tags = {
+    Name = "${var.environment}-test-api-alb"
+  }
+}
+
+# Target Group
+resource "aws_lb_target_group" "test_api" {
+  name                 = "${var.environment}-test-api-tg"
+  port                 = 8080
+  protocol             = "HTTP"
+  vpc_id               = aws_vpc.test_env.id
+  target_type          = "ip"
+  deregistration_delay = 30
+
+  health_check {
+    enabled             = true
+    healthy_threshold   = 2
+    interval            = 30
+    matcher             = "200"
+    path                = "/health"
+    port                = "traffic-port"
+    protocol            = "HTTP"
+    timeout             = 5
+    unhealthy_threshold = 3
+  }
+
+  tags = {
+    Name = "${var.environment}-test-api-tg"
+  }
+}
+
+# HTTPS Listener
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.test_api.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = aws_acm_certificate.test_api.arn
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.test_api.arn
+  }
+}
+
+# HTTP Listener (redirect to HTTPS)
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.test_api.arn
+  port              = "80"
+  protocol          = "HTTP"
+
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
   }
 }
 
@@ -222,7 +289,7 @@ resource "aws_flow_log" "vpc" {
 # ========================================
 
 resource "aws_ecr_repository" "test_api" {
-  name                 = "mcp-${var.environment}-api"
+  name                 = "${var.environment}-test-api"
   image_tag_mutability = "MUTABLE"
 
   image_scanning_configuration {
@@ -234,10 +301,11 @@ resource "aws_ecr_repository" "test_api" {
   }
 
   tags = {
-    Name = "mcp-${var.environment}-api-ecr"
+    Name = "${var.environment}-test-api-ecr"
   }
 }
 
+# ECR Lifecycle Policy
 resource "aws_ecr_lifecycle_policy" "test_api" {
   repository = aws_ecr_repository.test_api.name
 
@@ -262,7 +330,7 @@ resource "aws_ecr_lifecycle_policy" "test_api" {
 # ========================================
 
 resource "aws_ecs_cluster" "test_api" {
-  name = "mcp-${var.environment}-api-cluster"
+  name = "${var.environment}-test-api-cluster"
 
   setting {
     name  = "containerInsights"
@@ -270,115 +338,17 @@ resource "aws_ecs_cluster" "test_api" {
   }
 
   tags = {
-    Name = "mcp-${var.environment}-api-cluster"
+    Name = "${var.environment}-test-api-cluster"
   }
 }
 
 # ========================================
-# APPLICATION LOAD BALANCER
-# ========================================
-
-resource "aws_lb" "test_api" {
-  name               = "mcp-${var.environment}-api-alb"
-  internal           = false
-  load_balancer_type = "application"
-  security_groups    = [aws_security_group.alb.id]
-  subnets            = aws_subnet.public[*].id
-
-  enable_deletion_protection = false
-  enable_http2               = true
-  drop_invalid_header_fields = true
-
-  tags = {
-    Name = "mcp-${var.environment}-api-alb"
-  }
-}
-
-# Target Group
-resource "aws_lb_target_group" "test_api" {
-  name        = "mcp-${var.environment}-api-tg"
-  port        = 8080
-  protocol    = "HTTP"
-  vpc_id      = aws_vpc.test_env.id
-  target_type = "ip"
-
-  health_check {
-    enabled             = true
-    healthy_threshold   = 2
-    unhealthy_threshold = 3
-    timeout             = 5
-    interval            = 30
-    path                = "/health"
-    matcher             = "200"
-  }
-
-  deregistration_delay = 30
-
-  tags = {
-    Name = "mcp-${var.environment}-api-tg"
-  }
-}
-
-# ACM Certificate
-resource "aws_acm_certificate" "test_api" {
-  domain_name       = var.api_domain
-  validation_method = "DNS"
-
-  lifecycle {
-    create_before_destroy = true
-  }
-
-  tags = {
-    Name = "mcp-${var.environment}-api-certificate"
-  }
-}
-
-resource "aws_acm_certificate_validation" "test_api" {
-  certificate_arn = aws_acm_certificate.test_api.arn
-
-  timeouts {
-    create = "45m"
-  }
-}
-
-# HTTPS Listener
-resource "aws_lb_listener" "https" {
-  load_balancer_arn = aws_lb.test_api.arn
-  port              = "443"
-  protocol          = "HTTPS"
-  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
-  certificate_arn   = aws_acm_certificate.test_api.arn
-
-  default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.test_api.arn
-  }
-}
-
-# HTTP Listener (redirect to HTTPS)
-resource "aws_lb_listener" "http" {
-  load_balancer_arn = aws_lb.test_api.arn
-  port              = "80"
-  protocol          = "HTTP"
-
-  default_action {
-    type = "redirect"
-
-    redirect {
-      port        = "443"
-      protocol    = "HTTPS"
-      status_code = "HTTP_301"
-    }
-  }
-}
-
-# ========================================
-# IAM ROLES FOR ECS
+# IAM ROLES
 # ========================================
 
 # ECS Task Execution Role
 resource "aws_iam_role" "ecs_execution" {
-  name = "mcp-${var.environment}-api-ecs-execution-role"
+  name = "${var.environment}-test-api-ecs-execution-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -392,17 +362,23 @@ resource "aws_iam_role" "ecs_execution" {
   })
 
   tags = {
-    Name = "mcp-${var.environment}-api-ecs-execution-role"
+    Name = "${var.environment}-test-api-ecs-execution-role"
   }
+}
+
+# Attach managed policy for ECS execution
+resource "aws_iam_role_policy_attachment" "ecs_execution" {
+  role       = aws_iam_role.ecs_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
 resource "aws_iam_role_policy" "ecs_logs" {
   name_prefix = "mcp-${var.environment}-api-log-policy"
-  role = aws_iam_role.ecs_execution.id
+  role        = aws_iam_role.ecs_execution.id
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement= [
+    Statement = [
       {
         Sid    = "CloudWatchLogs"
         Effect = "Allow"
@@ -415,14 +391,9 @@ resource "aws_iam_role_policy" "ecs_logs" {
   })
 }
 
-resource "aws_iam_role_policy_attachment" "ecs_execution" {
-  role       = aws_iam_role.ecs_execution.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
-}
-
 # ECS Task Role (for application permissions)
 resource "aws_iam_role" "ecs_task" {
-  name = "mcp-${var.environment}-api-ecs-task-role"
+  name = "${var.environment}-test-api-ecs-task-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -436,20 +407,33 @@ resource "aws_iam_role" "ecs_task" {
   })
 
   tags = {
-    Name = "mcp-${var.environment}-api-ecs-task-role"
+    Name = "${var.environment}-test-api-ecs-task-role"
   }
 }
 
 # ========================================
-# ECS TASK DEFINITION & SERVICE
+# CLOUDWATCH LOGS
+# ========================================
+
+resource "aws_cloudwatch_log_group" "test_api" {
+  name              = "/ecs/${var.environment}-test-api"
+  retention_in_days = var.log_retention_days
+
+  tags = {
+    Name = "${var.environment}-test-api-logs"
+  }
+}
+
+# ========================================
+# ECS TASK DEFINITION
 # ========================================
 
 resource "aws_ecs_task_definition" "test_api" {
-  family                   = "mcp-${var.environment}-api"
+  family                   = "${var.environment}-test-api"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "256"
-  memory                   = "512"
+  cpu                      = var.ecs_task_cpu
+  memory                   = var.ecs_task_memory
   execution_role_arn       = aws_iam_role.ecs_execution.arn
   task_role_arn            = aws_iam_role.ecs_task.arn
 
@@ -459,21 +443,32 @@ resource "aws_ecs_task_definition" "test_api" {
   }
 
   container_definitions = jsonencode([{
-    name  = "mcp-test-api"
-    image = "${aws_ecr_repository.test_api.repository_url}:latest"
+    name      = "test-api"
+    image     = "${aws_ecr_repository.test_api.repository_url}:latest"
+    essential = true
 
     portMappings = [{
       containerPort = 8080
       protocol      = "tcp"
     }]
 
+    environment = [
+      {
+        name  = "ENVIRONMENT"
+        value = var.environment
+      },
+      {
+        name  = "AWS_REGION"
+        value = var.aws_region
+      }
+    ]
+
     logConfiguration = {
       logDriver = "awslogs"
       options = {
-        "awslogs-group"         = "/ecs/mcp-${var.environment}-api"
-        "awslogs-region"        = data.aws_region.current.id
+        "awslogs-group"         = aws_cloudwatch_log_group.test_api.name
+        "awslogs-region"        = var.aws_region
         "awslogs-stream-prefix" = "ecs"
-        "awslogs-create-group"  = "true"
       }
     }
 
@@ -484,37 +479,39 @@ resource "aws_ecs_task_definition" "test_api" {
       retries     = 3
       startPeriod = 60
     }
-
-    environment = [
-      {
-        name  = "ENVIRONMENT"
-        value = var.environment
-      }
-    ]
   }])
 
   tags = {
-    Name = "mcp-${var.environment}-api-task-def"
+    Name = "${var.environment}-test-api-task"
   }
 }
 
+# ========================================
+# ECS SERVICE
+# ========================================
+
 resource "aws_ecs_service" "test_api" {
-  name            = "mcp-${var.environment}-api-service"
+  name            = "${var.environment}-test-api-service"
   cluster         = aws_ecs_cluster.test_api.id
   task_definition = aws_ecs_task_definition.test_api.arn
-  desired_count   = 2
+  desired_count   = var.ecs_desired_count
   launch_type     = "FARGATE"
 
   network_configuration {
     subnets          = aws_subnet.public[*].id
     security_groups  = [aws_security_group.ecs_tasks.id]
-    assign_public_ip = true # Required for Fargate in public subnets
+    assign_public_ip = true # Required for pulling images from ECR
   }
 
   load_balancer {
     target_group_arn = aws_lb_target_group.test_api.arn
-    container_name   = "mcp-test-api"
+    container_name   = "test-api"
     container_port   = 8080
+  }
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
   }
 
   depends_on = [
@@ -523,79 +520,28 @@ resource "aws_ecs_service" "test_api" {
   ]
 
   tags = {
-    Name = "mcp-${var.environment}-api-service"
+    Name = "${var.environment}-test-api-service"
   }
 }
 
 # ========================================
-# OUTPUTS
+# VPC FLOW LOGS (Optional)
 # ========================================
 
-output "vpc_id" {
-  description = "VPC ID"
-  value       = aws_vpc.test_env.id
-}
+resource "aws_flow_log" "test_api_vpc" {
+  count                = var.enable_vpc_flow_logs ? 1 : 0
+  log_destination      = var.org_flow_logs_bucket
+  log_destination_type = "s3"
+  traffic_type         = "ALL"
+  vpc_id               = aws_vpc.test_env.id
 
-output "vpc_cidr" {
-  description = "VPC CIDR block"
-  value       = aws_vpc.test_env.cidr_block
-}
+  destination_options {
+    file_format                = "parquet"
+    per_hour_partition         = true
+    hive_compatible_partitions = true
+  }
 
-output "public_subnet_ids" {
-  description = "Public subnet IDs"
-  value       = aws_subnet.public[*].id
-}
-
-output "public_subnet_cidrs" {
-  description = "Public subnet CIDR blocks"
-  value       = aws_subnet.public[*].cidr_block
-}
-
-output "internet_gateway_id" {
-  description = "Internet Gateway ID"
-  value       = aws_internet_gateway.test_env.id
-}
-
-output "alb_dns_name" {
-  description = "ALB DNS name (use for Cloudflare CNAME)"
-  value       = aws_lb.test_api.dns_name
-}
-
-output "alb_arn" {
-  description = "ALB ARN"
-  value       = aws_lb.test_api.arn
-}
-
-output "test_api_url" {
-  description = "Test API URL"
-  value       = "https://${var.api_domain}"
-}
-
-output "ecr_repository_url" {
-  description = "ECR repository URL"
-  value       = aws_ecr_repository.test_api.repository_url
-}
-
-output "ecs_cluster_name" {
-  description = "ECS cluster name"
-  value       = aws_ecs_cluster.test_api.name
-}
-
-output "certificate_validation_records" {
-  description = "ACM certificate DNS validation records (add to Cloudflare)"
-  value = [
-    for dvo in aws_acm_certificate.test_api.domain_validation_options : {
-      name  = dvo.resource_record_name
-      type  = dvo.resource_record_type
-      value = dvo.resource_record_value
-    }
-  ]
-}
-
-output "security_group_ids" {
-  description = "Security group IDs"
-  value = {
-    alb       = aws_security_group.alb.id
-    ecs_tasks = aws_security_group.ecs_tasks.id
+  tags = {
+    Name = "${var.environment}-test-api-flow-logs"
   }
 }
