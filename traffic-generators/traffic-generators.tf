@@ -126,6 +126,7 @@ resource "aws_lambda_function" "traffic_gen_us_west_2" {
   environment {
     variables = {
       API_ENDPOINT              = var.api_endpoint
+      AUTH_HEADER = var.auth_header
       TRAFFIC_PROFILE           = "mixed"
       ENABLE_CLOUDWATCH_METRICS = var.enable_cloudwatch_metrics ? "true" : "false"
     }
@@ -262,7 +263,8 @@ resource "aws_lambda_function" "traffic_gen_eu_west_2" {
   environment {
     variables = {
       API_ENDPOINT              = var.api_endpoint
-      TRAFFIC_PROFILE           = "mixed"
+      AUTH_HEADER = var.auth_header
+      TRAFFIC_PROFILE           = "normal"
       ENABLE_CLOUDWATCH_METRICS = var.enable_cloudwatch_metrics ? "true" : "false"
     }
   }
@@ -398,7 +400,8 @@ resource "aws_lambda_function" "traffic_gen_eu_west_3" {
   environment {
     variables = {
       API_ENDPOINT              = var.api_endpoint
-      TRAFFIC_PROFILE           = "mixed"
+      AUTH_HEADER = var.auth_header
+      TRAFFIC_PROFILE           = "attack"
       ENABLE_CLOUDWATCH_METRICS = var.enable_cloudwatch_metrics ? "true" : "false"
     }
   }
@@ -534,6 +537,7 @@ resource "aws_lambda_function" "traffic_gen_ap_southeast_2" {
   environment {
     variables = {
       API_ENDPOINT              = var.api_endpoint
+      AUTH_HEADER = var.auth_header
       TRAFFIC_PROFILE           = "mixed"
       ENABLE_CLOUDWATCH_METRICS = var.enable_cloudwatch_metrics ? "true" : "false"
     }

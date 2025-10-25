@@ -23,6 +23,12 @@ variable "traffic_schedule" {
   }
 }
 
+variable "auth_header" {
+  description = "Authorization header for api"
+  type = string
+  default = "test123"
+}
+
 variable "lambda_timeout" {
   description = "Lambda function timeout in seconds"
   type        = number

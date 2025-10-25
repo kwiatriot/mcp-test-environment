@@ -1,6 +1,8 @@
 """
 Lambda Traffic Generator for Multi-Region Testing
 Uses urllib3 (native to Lambda) instead of requests
+
+Security: Includes x-kriot-auth header for legitimate traffic patterns
 """
 
 import json
@@ -15,12 +17,12 @@ from datetime import datetime
 from typing import Dict, Any, List
 
 
-
 # Configuration from environment variables
 API_ENDPOINT = os.environ.get('API_ENDPOINT', 'https://your-api.yourdomain.com')
 REGION = os.environ.get('AWS_REGION', 'us-west-2')
 TRAFFIC_PROFILE = os.environ.get('TRAFFIC_PROFILE', 'normal')
 ENABLE_CLOUDWATCH_METRICS = os.environ.get('ENABLE_CLOUDWATCH_METRICS', 'true').lower() == 'true'
+AUTH_HEADER = os.environ.get('AUTH_HEADER', 'test123')
 
 # CloudWatch client for custom metrics
 cloudwatch = boto3.client('cloudwatch')
@@ -59,8 +61,18 @@ class TrafficGenerator:
         ]
         return random.choice(agents)
     
-    def _make_request(self, method: str, path: str, data: Dict = None, json_data: Dict = None) -> Dict[str, Any]:
-        """Make HTTP request and track metrics"""
+    def _make_request(self, method: str, path: str, data: Dict = None, 
+                     json_data: Dict = None, add_auth: bool = False) -> Dict[str, Any]:
+        """
+        Make HTTP request and track metrics
+        
+        Args:
+            method: HTTP method (GET, POST, etc.)
+            path: API endpoint path
+            data: Form data for POST requests
+            json_data: JSON data for POST requests
+            add_auth: If True, adds x-kriot-auth header for legitimate traffic
+        """
         url = f"{self.base_url}{path}"
         start_time = time.time()
         
@@ -69,6 +81,10 @@ class TrafficGenerator:
             'X-Client-Region': self.region,
             'X-Request-ID': str(uuid.uuid4())
         }
+        
+        # Add authentication header for legitimate traffic patterns
+        if add_auth:
+            headers['x-kriot-auth'] = AUTH_HEADER
         
         body = None
         if json_data:
@@ -122,30 +138,35 @@ class TrafficGenerator:
             }
     
     def normal_browsing(self) -> Dict[str, Any]:
-        """Simulate normal user browsing patterns"""
+        """
+        Simulate normal user browsing patterns
+        All requests include x-kriot-auth header for legitimate traffic
+        """
         results = []
         
         # Homepage visit
-        results.append(self._make_request('GET', '/'))
+        results.append(self._make_request('GET', '/', add_auth=True))
         time.sleep(random.uniform(0.5, 2))
         
         # Health check
-        results.append(self._make_request('GET', '/health'))
+        results.append(self._make_request('GET', '/health', add_auth=True))
         time.sleep(random.uniform(0.1, 0.5))
         
         # Random user lookups
         for _ in range(random.randint(2, 5)):
             user_id = random.randint(1000, 9999)
-            results.append(self._make_request('GET', f'/api/v1/users/{user_id}'))
+            results.append(self._make_request('GET', f'/api/v1/users/{user_id}', add_auth=True))
             time.sleep(random.uniform(0.5, 3))
         
         # Search query
         search_terms = ['test', 'flow', 'logs', 'security', 'network', 'traffic']
         query = random.choice(search_terms)
-        results.append(self._make_request('POST', '/api/v1/search', json_data={
-            'query': query,
-            'limit': random.randint(5, 20)
-        }))
+        results.append(self._make_request('POST', '/api/v1/search', 
+                                         json_data={
+                                             'query': query,
+                                             'limit': random.randint(5, 20)
+                                         },
+                                         add_auth=True))
         
         return {
             'pattern': 'normal_browsing',
@@ -154,7 +175,10 @@ class TrafficGenerator:
         }
     
     def api_testing(self) -> Dict[str, Any]:
-        """Simulate API testing patterns"""
+        """
+        Simulate API testing patterns
+        All requests include x-kriot-auth header for legitimate testing
+        """
         results = []
         
         # Rapid API calls
@@ -167,7 +191,7 @@ class TrafficGenerator:
         
         for _ in range(random.randint(10, 20)):
             endpoint = random.choice(endpoints)
-            results.append(self._make_request('GET', endpoint))
+            results.append(self._make_request('GET', endpoint, add_auth=True))
             time.sleep(random.uniform(0.05, 0.2))
         
         # POST data
@@ -180,7 +204,9 @@ class TrafficGenerator:
                     'timestamp': datetime.utcnow().isoformat()
                 }
             }
-            results.append(self._make_request('POST', '/api/v1/data', json_data=payload))
+            results.append(self._make_request('POST', '/api/v1/data', 
+                                             json_data=payload, 
+                                             add_auth=True))
             time.sleep(random.uniform(0.1, 0.5))
         
         return {
@@ -190,16 +216,19 @@ class TrafficGenerator:
         }
     
     def simulated_attack(self) -> Dict[str, Any]:
-        """Simulate attack patterns (for WAF testing)"""
+        """
+        Simulate attack patterns (for WAF testing)
+        NO authentication header - these should be blocked by WAF
+        """
         results = []
         
-        # Brute force attempt
+        # Brute force attempt - should trigger WAF challenge
         for i in range(random.randint(5, 10)):
             results.append(self._make_request('POST', '/api/v1/login', 
                 data={'username': 'admin', 'password': f'pass{i}'}))
             time.sleep(0.01)
         
-        # SQL injection attempts
+        # SQL injection attempts - should be blocked by Cloudflare managed rules
         injection_patterns = [
             "' OR '1'='1",
             "'; DROP TABLE users; --",
@@ -210,7 +239,7 @@ class TrafficGenerator:
         for pattern in injection_patterns[:random.randint(1, 3)]:
             results.append(self._make_request('GET', f'/api/v1/users/{pattern}'))
         
-        # XSS attempts
+        # XSS attempts - should be blocked by Cloudflare managed rules
         xss_payloads = [
             "<script>alert('XSS')</script>",
             "<img src=x onerror=alert('XSS')>",
@@ -221,7 +250,7 @@ class TrafficGenerator:
             results.append(self._make_request('POST', '/api/v1/search', 
                 json_data={'query': payload}))
         
-        # Rate limit testing
+        # Rate limit testing - should trigger rate limiting blocks
         for _ in range(random.randint(20, 50)):
             results.append(self._make_request('GET', '/api/v1/rate-limit-test'))
         
@@ -232,7 +261,10 @@ class TrafficGenerator:
         }
     
     def download_simulation(self) -> Dict[str, Any]:
-        """Simulate file downloads"""
+        """
+        Simulate file downloads
+        NO authentication header - downloads should be public
+        """
         results = []
         
         for i in range(random.randint(2, 5)):
@@ -247,7 +279,13 @@ class TrafficGenerator:
         }
     
     def mixed_traffic(self) -> Dict[str, Any]:
-        """Mix of all traffic patterns"""
+        """
+        Mix of all traffic patterns
+        - normal_browsing: WITH auth header
+        - api_testing: WITH auth header
+        - download_simulation: WITHOUT auth header
+        - simulated_attack: WITHOUT auth header (occasionally)
+        """
         all_results = []
         
         # Run different patterns with threads
@@ -395,16 +433,3 @@ def lambda_handler(event, context):
             'statusCode': 500,
             'body': json.dumps({'error': str(e)})
         }
-
-# For local testing
-if __name__ == "__main__":
-    os.environ['API_ENDPOINT'] = 'http://localhost:8080'
-    os.environ['AWS_REGION'] = 'local'
-    os.environ['TRAFFIC_PROFILE'] = 'mixed'
-    
-    class Context:
-        def get_remaining_time_in_millis(self):
-            return 300000
-    
-    result = lambda_handler({}, Context())
-    print(json.dumps(result, indent=2))
